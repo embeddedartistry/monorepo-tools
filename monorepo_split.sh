@@ -19,6 +19,9 @@
 #
 # Example: monorepo_split.sh main-repository package-alpha:packages/alpha:master \
 #           package-beta:packages/beta:production
+#
+# Set MONOREPO_FORCE_PUSH=1 to force-push the branch (e.g., after rewriting an
+# already-exported commit). Tags are never force-pushed.
 
 # Check provided arguments
 if [ "$#" -lt "1" ]; then
@@ -97,7 +100,12 @@ for PARAM in $@; do
         fi
 
         echo "Pushing changes made on 'main' and all tags into '$REMOTE/$BRANCH_TO_MERGE'"
-        git push --tags $REMOTE main:$BRANCH_TO_MERGE
+        if [ "$MONOREPO_FORCE_PUSH" == "1" ]; then
+            echo "Force-pushing (MONOREPO_FORCE_PUSH=1)"
+            git push --tags $REMOTE +main:$BRANCH_TO_MERGE
+        else
+            git push --tags $REMOTE main:$BRANCH_TO_MERGE
+        fi
         git lfs push $REMOTE main
     else
         echo "Splitting repository for the remote '$REMOTE' failed! Not pushing anything into it."
