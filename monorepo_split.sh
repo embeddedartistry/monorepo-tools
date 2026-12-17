@@ -28,12 +28,83 @@ if [ "$#" -lt "1" ]; then
     echo 'Please provide at least 1 remote for splitting'
     echo 'Usage: monorepo_split.sh <remote-name>[:<subdirectory>] <remote-name>[:<subdirectory>] ...'
     echo 'Example: monorepo_split.sh main-repository package-alpha:packages/alpha package-beta:packages/beta'
-    exit
+    exit 1
 fi
 # Get directory of the other scripts
 MONOREPO_SCRIPT_DIR=$(dirname "$0")
 
-git branch main-checkpoint
+CHECKPOINT=main-checkpoint
+
+# Never recurse into submodules from this script, regardless of user configuration
+# (e.g., submodule.recurse=true). Recursing into a broken submodule makes the reset back
+# to the checkpoint fail, leaving 'main' pointing at the split history. This also applies
+# to the git commands run by git filter-repo.
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=submodule.recurse
+export GIT_CONFIG_VALUE_0=false
+
+print_recovery_instructions() {
+    echo
+    echo "ERROR: 'main' could not be restored to '$CHECKPOINT'."
+    echo "The monorepo history is safe on '$CHECKPOINT'. To recover:"
+    echo "    git -c submodule.recurse=false reset --hard $CHECKPOINT"
+    echo "    git log --oneline -1    # verify this is your monorepo HEAD"
+    echo "    git branch -d $CHECKPOINT"
+}
+
+# Reset 'main' to the checkpoint and verify that it worked
+restore_checkpoint() {
+    git checkout -q main && git reset -q --hard "$CHECKPOINT" \
+        && [ "$(git rev-parse main)" == "$(git rev-parse "$CHECKPOINT")" ]
+}
+
+#####################
+# Pre-flight checks #
+#####################
+
+if git rev-parse --verify -q "refs/heads/$CHECKPOINT" > /dev/null; then
+    echo "ERROR: Branch '$CHECKPOINT' already exists, probably left by a failed split."
+    echo "Make sure 'main' is correct (compare it with '$CHECKPOINT'), then delete the branch"
+    echo "before splitting again. Continuing would reset 'main' to the stale checkpoint."
+    exit 1
+fi
+
+if [ "$(git symbolic-ref -q --short HEAD)" != "main" ]; then
+    echo "ERROR: Check out 'main' before splitting."
+    exit 1
+fi
+
+if [ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]; then
+    echo "ERROR: The working tree has uncommitted changes to tracked files. Commit or stash them first."
+    exit 1
+fi
+
+# A submodule .git file that points to a missing or invalid repository breaks
+# the checkouts and resets performed during the split.
+BROKEN_GITFILES=$(find . -path ./.git -prune -o -name .git -type f -print | while read -r GITFILE; do
+    git -C "$(dirname "$GITFILE")" rev-parse --git-dir > /dev/null 2>&1 || echo "    $GITFILE"
+done)
+if [ -n "$BROKEN_GITFILES" ]; then
+    echo "ERROR: These submodule .git files do not point to a valid repository:"
+    echo "$BROKEN_GITFILES"
+    echo "Repair or remove these submodule checkouts (e.g., 'invoke mono.reset') before splitting."
+    exit 1
+fi
+
+##############
+# Checkpoint #
+##############
+
+git branch "$CHECKPOINT" main || exit 1
+
+# If the script exits unexpectedly, try to put 'main' back
+on_exit() {
+    if git rev-parse --verify -q "refs/heads/$CHECKPOINT" > /dev/null \
+        && [ "$(git rev-parse main)" != "$(git rev-parse "$CHECKPOINT")" ]; then
+        restore_checkpoint || print_recovery_instructions
+    fi
+}
+trap on_exit EXIT
 
 for PARAM in $@; do
     # Parse parameters in format <remote-name>[:<subdirectory>]
@@ -102,16 +173,30 @@ for PARAM in $@; do
         echo "Pushing changes made on 'main' and all tags into '$REMOTE/$BRANCH_TO_MERGE'"
         if [ "$MONOREPO_FORCE_PUSH" == "1" ]; then
             echo "Force-pushing (MONOREPO_FORCE_PUSH=1)"
-            git push --tags $REMOTE +main:$BRANCH_TO_MERGE
+            git push --tags $REMOTE +main:$BRANCH_TO_MERGE || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(push)"
         else
-            git push --tags $REMOTE main:$BRANCH_TO_MERGE
+            git push --tags $REMOTE main:$BRANCH_TO_MERGE || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(push)"
         fi
-        git lfs push $REMOTE main
+        git lfs push $REMOTE main || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(lfs-push)"
     else
         echo "Splitting repository for the remote '$REMOTE' failed! Not pushing anything into it."
+        FAILED_REMOTES="$FAILED_REMOTES $REMOTE"
     fi
-    git reset main-checkpoint --hard
+
+    # Put the monorepo history back before the next split. Stop if that fails:
+    # continuing would split (and push) the wrong history.
+    if ! restore_checkpoint; then
+        trap - EXIT
+        print_recovery_instructions
+        exit 1
+    fi
     $MONOREPO_SCRIPT_DIR/tag_refs_restore.sh
 done
 
-git branch -d main-checkpoint
+trap - EXIT
+git branch -d "$CHECKPOINT"
+
+if [ -n "$FAILED_REMOTES" ]; then
+    echo "ERROR: Splitting failed for:$FAILED_REMOTES"
+    exit 1
+fi
