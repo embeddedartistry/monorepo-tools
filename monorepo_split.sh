@@ -141,12 +141,16 @@ for PARAM in $@; do
     # Check if there are any GPG signatures in the repository
     HAS_SIGNATURES=$(git log main $(git tag -l) --show-signature 2>&1 | grep -c "gpgsig" || true)
 
-    # Store GPG signatures in commit messages before filtering (only if signatures exist)
+    # Store GPG signatures in commit messages before filtering (only if signatures exist).
+    # If storing or restoring fails, don't push: the rewritten commits would not match the
+    # previously exported history (and a force push would replace it).
+    SIGNATURES_OK=1
     if [ "$HAS_SIGNATURES" -gt 0 ]; then
         echo "Found $HAS_SIGNATURES GPG signature(s), storing in commit messages..."
         python3 $MONOREPO_SCRIPT_DIR/store_signatures.py --refs main $(git tag -l)
         if [ $? -ne 0 ]; then
-            echo "Warning: Failed to store signatures, continuing anyway..."
+            echo "ERROR: Failed to store signatures."
+            SIGNATURES_OK=0
         fi
     else
         echo "No GPG signatures found, skipping signature preservation..."
@@ -159,7 +163,8 @@ for PARAM in $@; do
             echo "Restoring GPG signatures from commit messages..."
             python3 $MONOREPO_SCRIPT_DIR/restore_signatures.py --refs main $(git tag -l)
             if [ $? -ne 0 ]; then
-                echo "Warning: Failed to restore signatures, continuing anyway..."
+                echo "ERROR: Failed to restore signatures."
+                SIGNATURES_OK=0
             fi
         fi
 
@@ -170,14 +175,19 @@ for PARAM in $@; do
             echo "Restored remote '$REMOTE' with URL: $REMOTE_URL"
         fi
 
-        echo "Pushing changes made on 'main' and all tags into '$REMOTE/$BRANCH_TO_MERGE'"
-        if [ "$MONOREPO_FORCE_PUSH" == "1" ]; then
-            echo "Force-pushing (MONOREPO_FORCE_PUSH=1)"
-            git push --tags $REMOTE +main:$BRANCH_TO_MERGE || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(push)"
+        if [ "$SIGNATURES_OK" != "1" ]; then
+            echo "Not pushing to '$REMOTE': signature preservation failed."
+            FAILED_REMOTES="$FAILED_REMOTES $REMOTE(signatures)"
         else
-            git push --tags $REMOTE main:$BRANCH_TO_MERGE || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(push)"
+            echo "Pushing changes made on 'main' and all tags into '$REMOTE/$BRANCH_TO_MERGE'"
+            if [ "$MONOREPO_FORCE_PUSH" == "1" ]; then
+                echo "Force-pushing (MONOREPO_FORCE_PUSH=1)"
+                git push --tags $REMOTE +main:$BRANCH_TO_MERGE || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(push)"
+            else
+                git push --tags $REMOTE main:$BRANCH_TO_MERGE || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(push)"
+            fi
+            git lfs push $REMOTE main || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(lfs-push)"
         fi
-        git lfs push $REMOTE main || FAILED_REMOTES="$FAILED_REMOTES $REMOTE(lfs-push)"
     else
         echo "Splitting repository for the remote '$REMOTE' failed! Not pushing anything into it."
         FAILED_REMOTES="$FAILED_REMOTES $REMOTE"
