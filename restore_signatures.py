@@ -65,6 +65,34 @@ def extract_signature_from_message(commit_msg):
     return cleaned_msg, sig_type, sig_data
 
 
+# Armor headers used to infer the signature format for fast-import
+SIGNATURE_FORMATS = (
+    (b'-----BEGIN PGP SIGNATURE-----', b'openpgp'),
+    (b'-----BEGIN SSH SIGNATURE-----', b'ssh'),
+    (b'-----BEGIN SIGNED MESSAGE-----', b'x509'),
+)
+
+
+def gpgsig_header_args(sig_type, sig_data):
+    """
+    Return the arguments for a fast-import 'gpgsig' command.
+
+    Newer Git requires 'gpgsig <git-hash-algo> <signature-format>'. Signatures
+    stored by older Git (or by older versions of store_signatures.py) only record
+    the hash algorithm (e.g., 'sha1'), so infer the format from the signature data.
+    """
+    if len(sig_type.split()) >= 2:
+        return sig_type
+
+    for marker, sig_format in SIGNATURE_FORMATS:
+        if marker in sig_data:
+            return sig_type + b' ' + sig_format
+
+    raise ValueError(
+        f"Cannot determine the signature format for 'gpgsig {sig_type.decode()}'"
+    )
+
+
 def process_fast_export_stream(input_stream, output_stream):
     """
     Process git fast-export stream, restoring signatures from messages.
@@ -111,7 +139,7 @@ def process_fast_export_stream(input_stream, output_stream):
         # Write signature if we found one
         if sig_type and sig_data:
             signatures_restored += 1
-            output_stream.write(b'gpgsig ' + sig_type + b'\n')
+            output_stream.write(b'gpgsig ' + gpgsig_header_args(sig_type, sig_data) + b'\n')
             output_stream.write(b'data %d\n' % len(sig_data))
             output_stream.write(sig_data)
             if not sig_data.endswith(b'\n'):
@@ -202,7 +230,13 @@ def restore_signatures(refs=None, verbose=False):
 
         return signatures_restored
 
-    except Exception as e:
+    except BrokenPipeError:
+        # fast-import exited early; report its error rather than the broken pipe
+        export_proc.kill()
+        import_proc.wait()
+        stderr = import_proc.stderr.read()
+        raise RuntimeError(f"git fast-import failed: {stderr.decode().strip()}") from None
+    except Exception:
         # Clean up processes
         export_proc.kill()
         import_proc.kill()
