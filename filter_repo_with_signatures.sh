@@ -30,9 +30,10 @@ if [ ! -f "$RESTORE_SIG" ]; then
     exit 1
 fi
 
-# Check if git-filter-repo is available
-if ! command -v git-filter-repo &> /dev/null; then
-    echo "Error: git-filter-repo not found in PATH"
+# Check if git-filter-repo is available. Invoke it as a git subcommand, since some
+# package managers (e.g., MacPorts) install it in git's exec path, not in PATH.
+if ! git filter-repo --version &> /dev/null; then
+    echo "Error: git filter-repo not found (checked PATH and $(git --exec-path))"
     exit 1
 fi
 
@@ -47,7 +48,7 @@ python3 "$STORE_SIG" -v
 echo
 
 echo "=== Step 2: Running git-filter-repo ==="
-git-filter-repo "$@"
+git filter-repo "$@"
 echo
 
 echo "=== Step 3: Restoring signatures from commit messages ==="

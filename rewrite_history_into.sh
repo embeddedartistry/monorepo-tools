@@ -14,4 +14,4 @@ SUBDIRECTORY=$1
 REF_LIST=${@:2}
 echo "Rewriting history into a subdirectory '$SUBDIRECTORY'"
 # All paths in the index are prefixed with a subdirectory and the index is updated
-git-filter-repo --to-subdirectory-filter $SUBDIRECTORY --force $REF_LIST
+git filter-repo --to-subdirectory-filter $SUBDIRECTORY --force $REF_LIST

@@ -59,7 +59,7 @@ cd /path/to/monorepo
 ./tools/monorepo-tools/store_signatures.py -v
 
 # 2. Run git-filter-repo as normal (signatures are now preserved in messages)
-git-filter-repo --subdirectory-filter packages/my-package --force
+git filter-repo --subdirectory-filter packages/my-package --force
 
 # 3. Restore signatures from messages back to commits
 ./tools/monorepo-tools/restore_signatures.py -v

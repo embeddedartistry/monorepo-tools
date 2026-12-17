@@ -44,4 +44,4 @@ else
     SED_OPTS="-r"
 fi
 
-git-filter-repo --subdirectory-filter $SUBDIRECTORY --refs main $(git tag -l) --force
+git filter-repo --subdirectory-filter $SUBDIRECTORY --refs main $(git tag -l) --force
